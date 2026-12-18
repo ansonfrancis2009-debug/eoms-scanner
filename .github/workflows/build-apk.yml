@@ -32,6 +32,9 @@ jobs:
       - name: Create the Android project
         run: npx cap add android
 
+      - name: Add the save-to-phone helper
+        run: cp android-extra/*.java android/app/src/main/java/com/pentadata/eomsscanner/
+
       - name: Blue EOMS icon
         run: cp -r resources/android/res/. android/app/src/main/res/
 

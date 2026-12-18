@@ -1,4 +1,4 @@
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { detectCorners, warpPage, straightenLines, enhancePage, defaultCorners, rotate90, PRESETS, packBilevel } from './scan.js';
@@ -6,7 +6,8 @@ import { buildPdf } from './pdf.js';
 import { ocrOffline, ocrGemini } from './ocr.js';
 
 const $ = (s) => document.querySelector(s);
-const ORIG_MAX = 2200; // longest side kept from the camera photo (A4 at ~190 dpi; keeps scanning quick)
+const SaveFile = registerPlugin('SaveFile'); // small native helper: saves into Downloads/EOMS Scanner
+const ORIG_MAX = 3200; // longest side of the photo used for the full-quality result
 
 // ---------------------------------------------------------------- OpenCV (loaded on first use)
 let cvPromise = null;
@@ -71,29 +72,72 @@ function imageDataToBlob(img, type, q) {
 const canvasToBlob = (c, type, q) => new Promise((res) => c.toBlob(res, type, q));
 
 // ---------------------------------------------------------------- pages
-/** page = { id, orig: Blob(jpeg), corners, mode, res: Blob, thumb: url, w, h } */
+/**
+ * page = { id, src: Blob (the photo), rot (0-3 quarter turns), cn: 4 corners as 0..1 fractions,
+ *          mode, straighten, res: Blob|null (full-quality result, made when needed), thumb: url }
+ * Adding a page is quick (small preview). The full-quality version is made when it is needed
+ * (viewing, OCR, PDF) and kept until the page is edited again.
+ */
 const pages = [];
 let uid = 1;
+const FULL_WARP = 2600; // flattened page size used for the real result
+const PREVIEW_SRC = 1000, PREVIEW_WARP = 900;
 
-async function renderPage(p) {
-  const { cv } = await getCv();
-  const orig = await blobToImageData(p.orig, ORIG_MAX);
-  let flat = warpPage(cv, orig, p.corners);
-  if (p.straighten !== false) flat = straightenLines(cv, flat).img;
-  const out = enhancePage(cv, flat, p.mode);
-  const img = new ImageData(out.data, out.width, out.height);
-  p.res = p.mode === 'bw' ? await imageDataToBlob(img, 'image/png') : await imageDataToBlob(img, 'image/jpeg', 0.93);
-  p.w = out.width; p.h = out.height;
+async function loadOriented(p, maxSide) {
+  let img = await blobToImageData(p.src, maxSide);
+  if (p.rot) {
+    const r = rotate90(img, p.rot);
+    img = new ImageData(r.data, r.width, r.height);
+  }
+  return img;
+}
+const toPx = (cn, img) => cn.map((c) => ({ x: c.x * img.width, y: c.y * img.height }));
+const toNorm = (px, img) => px.map((c) => ({ x: c.x / img.width, y: c.y / img.height }));
+
+async function makeThumb(p, out) {
   const tw = 360, th = Math.round((360 * out.height) / out.width);
+  const full = makeCanvas(out.width, out.height);
+  full.getContext('2d').putImageData(new ImageData(out.data, out.width, out.height), 0, 0);
   const tc = makeCanvas(tw, th);
   const tctx = tc.getContext('2d');
   tctx.imageSmoothingQuality = 'high';
-  const full = makeCanvas(out.width, out.height);
-  full.getContext('2d').putImageData(img, 0, 0);
   tctx.drawImage(full, 0, 0, tw, th);
   const tb = await canvasToBlob(tc, 'image/jpeg', 0.85);
   if (p.thumb) URL.revokeObjectURL(p.thumb);
   p.thumb = URL.createObjectURL(tb);
+}
+
+/** quick small version for the page list */
+async function renderPreview(p, img) {
+  const { cv } = await getCv();
+  const src = img || (await loadOriented(p, PREVIEW_SRC));
+  const flat = warpPage(cv, src, toPx(p.cn, src), PREVIEW_WARP);
+  const out = enhancePage(cv, flat, p.mode);
+  p.res = null;
+  await makeThumb(p, out);
+}
+
+/** full-quality version (kept until the page is edited) */
+async function ensureFull(p) {
+  if (p.res) return;
+  const { cv } = await getCv();
+  const src = await loadOriented(p, ORIG_MAX);
+  let flat = warpPage(cv, src, toPx(p.cn, src), FULL_WARP);
+  if (p.straighten !== false) flat = straightenLines(cv, flat).img;
+  const out = enhancePage(cv, flat, p.mode);
+  p.res = await imageDataToBlob(new ImageData(out.data, out.width, out.height), 'image/jpeg', 0.93);
+  p.w = out.width; p.h = out.height;
+  await makeThumb(p, out); // the thumbnail now shows the real result
+}
+
+async function ensureAll(label) {
+  const todo = pages.filter((p) => !p.res);
+  for (let i = 0; i < todo.length; i++) {
+    busy(`${label} - പേജ് ${i + 1} / ${todo.length} തയ്യാറാക്കുന്നു…`);
+    await nextFrame();
+    await ensureFull(todo[i]);
+  }
+  if (todo.length) renderGrid();
 }
 
 async function addFiles(fileList) {
@@ -106,11 +150,12 @@ async function addFiles(fileList) {
     for (let i = 0; i < files.length; i++) {
       busy(`പേജ് ${i + 1} / ${files.length} സ്കാൻ ചെയ്യുന്നു…`);
       await nextFrame();
-      const img = await blobToImageData(files[i], ORIG_MAX);
+      const src = new Blob([await files[i].arrayBuffer()], { type: files[i].type || 'image/jpeg' });
+      const p = { id: uid++, src, rot: 0, cn: null, mode: 'bw', straighten: true, res: null, thumb: null, w: 0, h: 0 };
+      const img = await blobToImageData(src, PREVIEW_SRC);
       const { corners, found } = detectCorners(cv, img);
-      const orig = await imageDataToBlob(img, 'image/jpeg', 0.92);
-      const p = { id: uid++, orig, corners, mode: 'bw', straighten: true, res: null, thumb: null, w: 0, h: 0 };
-      await renderPage(p);
+      p.cn = toNorm(corners, img);
+      await renderPreview(p, img);
       pages.push(p);
       renderGrid();
       if (!found) toast('പേപ്പറിന്റെ അരിക് കണ്ടില്ല - പേജ് തൊട്ട് ക്രോപ്പ് ശരിയാക്കുക');
@@ -181,7 +226,7 @@ $('#sheet').addEventListener('click', async (e) => {
 });
 
 // ---------------------------------------------------------------- editor (crop corners + mode)
-const ed = { page: null, img: null, corners: null, mode: 'bw', straighten: true, scale: 1, drag: -1, base: null, rotated: false };
+const ed = { page: null, img: null, corners: null, mode: 'bw', straighten: true, scale: 1, drag: -1, base: null, rot: 0 };
 const edCanvas = $('#edCanvas');
 
 function drawEditor() {
@@ -229,12 +274,12 @@ async function openEditor(i) {
   busy('തുറക്കുന്നു…');
   await nextFrame();
   ed.page = p;
-  ed.img = await blobToImageData(p.orig, ORIG_MAX);
-  ed.corners = p.corners.map((c) => ({ ...c }));
+  ed.img = await loadOriented({ src: p.src, rot: p.rot }, 1400);
+  ed.rot = p.rot;
+  ed.corners = toPx(p.cn, ed.img);
   ed.mode = p.mode;
   ed.straighten = p.straighten !== false;
   $('#edStraight').classList.toggle('on', ed.straighten);
-  ed.rotated = false;
   busy('');
   $('#edTitle').textContent = `പേജ് ${i + 1}`;
   setModeButtons();
@@ -285,7 +330,7 @@ $('#edRotate').addEventListener('click', async () => {
   const r = rotate90(ed.img, 1);
   ed.img = new ImageData(r.data, r.width, r.height);
   ed.corners = detectCorners(cv, ed.img).corners;
-  ed.rotated = true;
+  ed.rot = (ed.rot + 1) % 4;
   layoutEditor();
   busy('');
 });
@@ -301,11 +346,11 @@ $('#edDone').addEventListener('click', async () => {
   busy('പ്രോസസ് ചെയ്യുന്നു…');
   await nextFrame();
   try {
-    if (ed.rotated) p.orig = await imageDataToBlob(ed.img, 'image/jpeg', 0.92);
-    p.corners = ed.corners.map((c) => ({ ...c }));
+    p.rot = ed.rot;
+    p.cn = toNorm(ed.corners, ed.img);
     p.mode = ed.mode;
     p.straighten = ed.straighten;
-    await renderPage(p);
+    await renderPreview(p);
     renderGrid();
   } catch (e) {
     console.error(e);
@@ -322,6 +367,7 @@ async function exportPdf(presetName) {
   if (!pages.length) return;
   const preset = PRESETS[presetName];
   try {
+    await ensureAll('PDF');
     busy('PDF ഉണ്ടാക്കുന്നു…');
     await nextFrame();
     const out = [];
@@ -370,6 +416,28 @@ function toBase64(bytes) {
 }
 const cleanName = (n) => (n.replace(/[^\p{L}\p{N} ._-]+/gu, '').trim() || 'Scan').replace(/\.pdf$/i, '') + '.pdf';
 
+async function saveToDevice(bytes, name, mime) {
+  try {
+    if (Capacitor.isNativePlatform()) {
+      const r = await SaveFile.save({ name, mime, data: toBase64(bytes) });
+      toast('സേവ് ചെയ്തു: ' + r.path);
+    } else {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([bytes], { type: mime }));
+      a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      toast('ഡൗൺലോഡ് ചെയ്തു');
+    }
+  } catch (e) {
+    console.error(e);
+    toast('സേവ് പിഴവ്: ' + (e.message || e));
+  }
+}
+$('#saveDevice').addEventListener('click', () => { if (lastPdf) saveToDevice(lastPdf.bytes, cleanName($('#saveName').value), 'application/pdf'); });
+$('#ocrSave').addEventListener('click', () => {
+  saveToDevice(new TextEncoder().encode($('#ocrText').value), 'Scan_text_' + new Date().toISOString().slice(0, 10) + '.txt', 'text/plain');
+});
+
 $('#saveShare').addEventListener('click', async () => {
   if (!lastPdf) return;
   const file = cleanName($('#saveName').value);
@@ -410,8 +478,13 @@ for (const inp of [camIn, galIn]) {
 window.addEventListener('resize', () => { if (!$('#editor').classList.contains('hidden') && ed.img) layoutEditor(); });
 
 // ---------------------------------------------------------------- page viewer
-function openViewer(i) {
+async function openViewer(i) {
   const p = pages[i];
+  if (!p.res) {
+    busy('പേജ് തയ്യാറാക്കുന്നു…');
+    await nextFrame();
+    try { await ensureFull(p); renderGrid(); } catch (e) { toast('പിഴവ്: ' + (e.message || e)); return; } finally { busy(''); }
+  }
   const url = URL.createObjectURL(p.res);
   $('#viewImg').src = url;
   $('#viewTitle').textContent = `പേജ് ${i + 1}`;
@@ -456,6 +529,7 @@ $('#ocrRun').addEventListener('click', async () => {
   if (engine === 'gemini' && !key) { toast('⚙ സെറ്റിങ്സിൽ Gemini key കൊടുക്കുക'); return; }
   const parts = [];
   try {
+    await ensureAll('OCR');
     for (let i = 0; i < pages.length; i++) {
       busy(`അക്ഷരങ്ങൾ വായിക്കുന്നു… പേജ് ${i + 1} / ${pages.length}`);
       await nextFrame();

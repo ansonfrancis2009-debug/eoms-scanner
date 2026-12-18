@@ -80,7 +80,7 @@ for (const mode of ['bw', 'color']) {
     sizes[preset] = bytes.length;
     console.log(`     ${mode} ${preset}: ${(bytes.length / 1024).toFixed(0)} KB for ${pages.length} pages`);
   }
-  check((mode === 'bw' ? sizes.reduce <= sizes.normal : sizes.reduce < sizes.normal * 0.7), `${mode}: Reduce is not bigger than normal (${(sizes.reduce / 1024).toFixed(0)} vs ${(sizes.normal / 1024).toFixed(0)} KB)`);
+  check((mode === 'bw' ? sizes.reduce < sizes.normal * 0.4 : sizes.reduce < sizes.normal * 0.7), `${mode}: Reduce is much smaller than normal (${(sizes.reduce / 1024).toFixed(0)} vs ${(sizes.normal / 1024).toFixed(0)} KB)`);
 }
 console.log(failed ? `\n${failed} FAILED` : '\nALL PASSED');
 process.exit(failed ? 1 : 0);

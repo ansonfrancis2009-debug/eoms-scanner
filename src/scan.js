@@ -2,8 +2,8 @@
 // so the same code runs in the phone (WebView) and in the node tests.
 
 export const PRESETS = {
-  // normal: good quality for filing (B/W pages are 1-bit at ~200 dpi, still tiny)
-  normal: { maxSide: 2339, quality: 0.85, bilevel: true },
+  // normal: good quality for filing
+  normal: { maxSide: 2339, quality: 0.88 },
   // reduce: smallest size that is still readable (for BIMS / portal uploads).
   // B/W pages become 1-bit images at ~150 dpi (about 25-30 KB a page).
   reduce: { maxSide: 1754, quality: 0.45, bilevel: true },
@@ -226,30 +226,35 @@ export function enhancePage(cv, img, mode = 'bw') {
   } else {
     const norm = new cv.Mat();
     cv.divide(gray, bg, norm, 255);
+    // light sharpening so thin strokes stay crisp
+    const blur = new cv.Mat();
+    cv.GaussianBlur(norm, blur, new cv.Size(0, 0), 1.2);
+    cv.addWeighted(norm, 1.6, blur, -0.6, 0, norm);
+    blur.delete();
+    // levels: stretch so ink is really dark and paper really white
+    const lut = new cv.Mat(1, 256, cv.CV_8U);
+    for (let i = 0; i < 256; i++) lut.data[i] = Math.max(0, Math.min(255, Math.round(((i - 45) / (225 - 45)) * 255)));
+    const st = new cv.Mat();
+    cv.LUT(norm, lut, st);
     if (mode === 'bw') {
       // Ink = clearly dark pixels (seeds) plus the soft edge pixels around them.
-      // Broad grey creases / shadow bands have no really dark core, so they vanish.
-      const mask = new cv.Mat(), seed = new cv.Mat(), bin = new cv.Mat();
-      cv.threshold(norm, mask, 175, 255, cv.THRESH_BINARY_INV);
+      // Broad grey creases / shadow bands have no really dark core, so they are wiped to white.
+      // The ink itself keeps its smooth grey edges (not a harsh 1-bit image) for good quality.
+      const mask = new cv.Mat(), seed = new cv.Mat();
+      cv.threshold(norm, mask, 190, 255, cv.THRESH_BINARY_INV);
       cv.threshold(norm, seed, 120, 255, cv.THRESH_BINARY_INV);
       const k3 = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(3, 3));
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 2; i++) { // grow 2px: enough for the anti-aliased rim, too little to follow a crease
         cv.dilate(seed, seed, k3);
         cv.bitwise_and(seed, mask, seed);
       }
-      cv.bitwise_not(seed, bin); // ink -> black, paper -> white
-      k3.delete(); mask.delete(); seed.delete();
-      cv.cvtColor(bin, out, cv.COLOR_GRAY2RGBA);
-      bin.delete();
-    } else {
-      // gray: stretch the contrast a little
-      const lut = new cv.Mat(1, 256, cv.CV_8U);
-      for (let i = 0; i < 256; i++) lut.data[i] = Math.max(0, Math.min(255, Math.round(((i - 40) / (235 - 40)) * 255)));
-      const st = new cv.Mat();
-      cv.LUT(norm, lut, st);
-      cv.cvtColor(st, out, cv.COLOR_GRAY2RGBA);
-      lut.delete(); st.delete();
+      const paper = new cv.Mat();
+      cv.bitwise_not(seed, paper); // 255 where there is no ink
+      cv.max(st, paper, st);
+      k3.delete(); mask.delete(); seed.delete(); paper.delete();
     }
+    cv.cvtColor(st, out, cv.COLOR_GRAY2RGBA);
+    lut.delete(); st.delete();
     norm.delete();
   }
   if (out.type() === cv.CV_8UC3) cv.cvtColor(out, out, cv.COLOR_RGB2RGBA);

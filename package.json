@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "prepare-assets": "node scripts/copy-opencv.mjs",
+    "prepare-assets": "node scripts/prepare-assets.mjs",
     "dev": "npm run prepare-assets && vite",
     "build": "npm run prepare-assets && vite build",
-    "test": "node test/test-pipeline.mjs"
+    "test": "node test/test-pipeline.mjs && node test/test-dewarp.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^9.2.0",
@@ -15,7 +15,10 @@
     "@capacitor/filesystem": "^9.0.0",
     "@capacitor/share": "^9.0.2",
     "@techstark/opencv-js": "^5.0.0-release.1",
-    "pdf-lib": "^1.17.1"
+    "@tesseract.js-data/eng": "^1.0.0",
+    "@tesseract.js-data/mal": "^1.0.0",
+    "pdf-lib": "^1.17.1",
+    "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
     "@capacitor/cli": "^9.2.0",

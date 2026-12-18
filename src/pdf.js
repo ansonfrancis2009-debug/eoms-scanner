@@ -33,9 +33,9 @@ export async function buildPdf(pages, { numbers = true, title = 'EOMS Scan' } = 
     }
     if (numbers) {
       const label = String(i + 1);
-      const size = 11;
+      const size = 16;
       const tw = font.widthOfTextAtSize(label, size);
-      page.drawText(label, { x: w - tw - 16, y: h - 22, size, font, color: rgb(0.45, 0.45, 0.45) });
+      page.drawText(label, { x: w - tw - 20, y: h - 30, size, font, color: rgb(0.3, 0.3, 0.3) });
     }
   }
   return pdf.save({ useObjectStreams: true });

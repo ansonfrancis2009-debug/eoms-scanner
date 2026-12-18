@@ -162,7 +162,7 @@ export function estimateAspect(corners, imgW, imgH) {
 }
 
 /** Perspective-correct the page into a flat rectangle of the right proportions. */
-export function warpPage(cv, img, corners, maxSide = 2600) {
+export function warpPage(cv, img, corners, maxSide = 2000) {
   const [tl, tr, br, bl] = corners;
   let w = Math.max(dist(tl, tr), dist(bl, br));
   let h = Math.max(dist(tl, bl), dist(tr, br));
@@ -179,7 +179,7 @@ export function warpPage(cv, img, corners, maxSide = 2600) {
   const srcPts = cv.matFromArray(4, 1, cv.CV_32FC2, [tl.x, tl.y, tr.x, tr.y, br.x, br.y, bl.x, bl.y]);
   const dstPts = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, w - 1, 0, w - 1, h - 1, 0, h - 1]);
   const M = cv.getPerspectiveTransform(srcPts, dstPts);
-  cv.warpPerspective(src, dst, M, new cv.Size(w, h), cv.INTER_CUBIC, cv.BORDER_REPLICATE);
+  cv.warpPerspective(src, dst, M, new cv.Size(w, h), cv.INTER_LINEAR, cv.BORDER_REPLICATE);
   const out = { data: new Uint8ClampedArray(dst.data), width: w, height: h };
   [src, dst, srcPts, dstPts, M].forEach((m) => m.delete());
   return out;
@@ -286,4 +286,101 @@ export function packBilevel(img, threshold = 128) {
     }
   }
   return bits;
+}
+
+/**
+ * Straighten wavy text lines (crumpled / curled paper). The text lines of the centre of the page
+ * are taken as the reference; every vertical strip is slid up/down until its lines match them.
+ * Pages that are already straight are returned untouched.
+ * Returns { img, shift } where shift = largest correction in pixels (0 when nothing was done).
+ */
+export function straightenLines(cv, img, { strips = 14, windows = 10, minShift = 0.004 } = {}) {
+  const W = img.width, H = img.height;
+  const src = cv.matFromImageData(img);
+  const gray = new cv.Mat();
+  cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+  const bg = backgroundOf(cv, gray);
+  const ink = new cv.Mat();
+  cv.subtract(bg, gray, ink); // dark things on the paper = positive
+  // work at a lower resolution: ~700 rows
+  const f = Math.min(1, 700 / H);
+  const Wd = Math.max(strips * 8, Math.round(W * f)), Hd = Math.round(H * f);
+  const small = new cv.Mat();
+  cv.resize(ink, small, new cv.Size(Wd, Hd), 0, 0, cv.INTER_AREA);
+  const d = small.data;
+  const sw = Wd / strips;
+  const prof = [];
+  for (let k = 0; k < strips; k++) {
+    const p = new Float32Array(Hd);
+    const x0 = Math.floor(k * sw), x1 = Math.floor((k + 1) * sw);
+    for (let y = 0; y < Hd; y++) { let a = 0; for (let x = x0; x < x1; x++) a += d[y * Wd + x]; p[y] = a / (x1 - x0); }
+    // remove the slow background level so only the line structure is compared
+    const sm = new Float32Array(Hd); const r = 12;
+    for (let y = 0; y < Hd; y++) { let a = 0, n = 0; for (let t = Math.max(0, y - r); t <= Math.min(Hd - 1, y + r); t++) { a += p[t]; n++; } sm[y] = a / n; }
+    for (let y = 0; y < Hd; y++) p[y] -= sm[y];
+    prof.push(p);
+  }
+  const ref = prof[Math.floor(strips / 2)];
+  const S = Math.max(3, Math.round(Hd * 0.03));
+  const block = Hd / windows, half = Math.round(block); // window = 2*block rows
+  const shifts = Array.from({ length: windows }, () => new Float32Array(strips));
+  for (let j = 0; j < windows; j++) {
+    const c = Math.round((j + 0.5) * block);
+    const y0 = Math.max(0, c - half), y1 = Math.min(Hd, c + half);
+    let refE = 0; for (let y = y0; y < y1; y++) refE += ref[y] * ref[y];
+    for (let k = 0; k < strips; k++) {
+      let best = 0, bestScore = -2;
+      if (refE > 1e-3) {
+        for (let s = -S; s <= S; s++) {
+          let dot = 0, e = 0;
+          for (let y = y0; y < y1; y++) { const t = y + s; if (t < 0 || t >= Hd) continue; dot += ref[y] * prof[k][t]; e += prof[k][t] * prof[k][t]; }
+          const ncc = e > 1e-3 ? dot / Math.sqrt(refE * e) : -1;
+          const score = ncc - 0.02 * (Math.abs(s) / S); // prefer the smaller shift when equally good
+          if (score > bestScore) { bestScore = score; best = s; }
+        }
+      }
+      shifts[j][k] = bestScore > 0.45 ? best : NaN; // unsure -> fill from neighbours below
+    }
+  }
+  // fill unsure cells (nearest valid along the strip, then along y), then smooth
+  for (let k = 0; k < strips; k++) {
+    for (let j = 0; j < windows; j++) {
+      if (!Number.isNaN(shifts[j][k])) continue;
+      let v = 0;
+      for (let t = 1; t < windows && !v; t++) {
+        const a = j - t >= 0 ? shifts[j - t][k] : NaN, b = j + t < windows ? shifts[j + t][k] : NaN;
+        if (!Number.isNaN(a)) v = a; else if (!Number.isNaN(b)) v = b;
+      }
+      shifts[j][k] = v;
+    }
+  }
+  const sm = shifts.map((row) => row.slice());
+  for (let j = 0; j < windows; j++) for (let k = 0; k < strips; k++) {
+    const vals = [];
+    for (let dj = -1; dj <= 1; dj++) for (let dk = -1; dk <= 1; dk++) {
+      const jj = j + dj, kk = k + dk;
+      if (jj >= 0 && jj < windows && kk >= 0 && kk < strips) vals.push(shifts[jj][kk]);
+    }
+    vals.sort((a, b) => a - b);
+    sm[j][k] = vals[Math.floor(vals.length / 2)];
+  }
+  let maxShift = 0;
+  for (let j = 0; j < windows; j++) for (let k = 0; k < strips; k++) maxShift = Math.max(maxShift, Math.abs(sm[j][k]));
+  const result = { img, shift: 0 };
+  if (maxShift / Hd >= minShift) {
+    const grid = new cv.Mat(windows, strips, cv.CV_32F);
+    for (let j = 0; j < windows; j++) for (let k = 0; k < strips; k++) grid.data32F[j * strips + k] = sm[j][k] / f; // back to full-size pixels
+    const field = new cv.Mat();
+    cv.resize(grid, field, new cv.Size(W, H), 0, 0, cv.INTER_LINEAR);
+    cv.GaussianBlur(field, field, new cv.Size(0, 0), Math.max(2, H / 150));
+    const mapX = new cv.Mat(H, W, cv.CV_32F), mapY = new cv.Mat(H, W, cv.CV_32F);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { mapX.data32F[y * W + x] = x; mapY.data32F[y * W + x] = y + field.data32F[y * W + x]; }
+    const out = new cv.Mat();
+    cv.remap(src, out, mapX, mapY, cv.INTER_LINEAR, cv.BORDER_REPLICATE);
+    result.img = { data: new Uint8ClampedArray(out.data), width: W, height: H };
+    result.shift = maxShift / f;
+    [grid, field, mapX, mapY, out].forEach((m) => m.delete());
+  }
+  [src, gray, bg, ink, small].forEach((m) => m.delete());
+  return result;
 }

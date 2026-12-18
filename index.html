@@ -11,7 +11,7 @@
 <body>
   <header class="top">
     <div class="brand"><span class="logo">⎙</span> EOMS Scanner</div>
-    <div id="count" class="count"></div>
+    <div class="top-r"><div id="count" class="count"></div><button class="icon sm" id="btnSettings" aria-label="സെറ്റിങ്സ്">⚙</button></div>
   </header>
 
   <main id="home">
@@ -27,8 +27,9 @@
   </main>
 
   <nav id="bar" class="bar hidden">
-    <button class="btn" data-act="camera">📷 +പേജ്</button>
-    <button class="btn" data-act="gallery">🖼 ഗാലറി</button>
+    <button class="btn" data-act="camera">📷 +</button>
+    <button class="btn" data-act="gallery">🖼</button>
+    <button class="btn ocr" data-act="ocr">OCR</button>
     <button class="btn primary" data-act="pdf">PDF</button>
     <button class="btn accent" data-act="reduce">കുറയ്ക്കുക</button>
   </nav>
@@ -48,6 +49,7 @@
       <button class="chip" id="edAuto">ഓട്ടോ അരിക്</button>
       <button class="chip" id="edRotate">⟳ തിരിക്കുക</button>
       <button class="chip" id="edFull">മുഴുവൻ</button>
+      <button class="chip on" id="edStraight">വരി നേരെയാക്കൽ</button>
     </div>
     <div class="ed-modes" id="edModes">
       <button class="chip mode" data-mode="bw">ബ്ലാക്ക് &amp; വൈറ്റ്</button>
@@ -61,6 +63,7 @@
   <div id="sheet" class="overlay sheet hidden">
     <div class="sheet-box">
       <div id="sheetTitle" class="sheet-title"></div>
+      <button class="btn" data-sheet="view">👁 കാണുക</button>
       <button class="btn" data-sheet="edit">✎ എഡിറ്റ് / ക്രോപ്പ്</button>
       <button class="btn" data-sheet="left">◀ മുൻപിലേക്ക്</button>
       <button class="btn" data-sheet="right">▶ പിറകിലേക്ക്</button>
@@ -78,6 +81,52 @@
       <input id="saveName" class="input" type="text" autocomplete="off" />
       <button class="btn primary" id="saveShare">ഷെയർ / സേവ്</button>
       <button class="btn" id="saveClose">അടയ്ക്കുക</button>
+    </div>
+  </div>
+
+
+  <!-- page viewer -->
+  <div id="viewer" class="overlay hidden">
+    <div class="ed-head">
+      <button class="icon" id="viewClose">✕</button>
+      <div id="viewTitle">പേജ്</div>
+      <button class="icon" id="viewZoom">🔍</button>
+    </div>
+    <div class="view-stage" id="viewStage"><img id="viewImg" alt="" /></div>
+  </div>
+
+  <!-- OCR -->
+  <div id="ocr" class="overlay sheet hidden">
+    <div class="sheet-box tall">
+      <div class="sheet-title">OCR - അക്ഷരങ്ങൾ വായിക്കുക</div>
+      <div id="ocrSetup">
+        <label class="opt"><input type="radio" name="eng" value="offline" checked />
+          <span><b>ഇംഗ്ലീഷ് + അച്ചടിച്ച മലയാളം</b><br><small>ഫോണിൽ തന്നെ, ഇന്റർനെറ്റ് വേണ്ട</small></span></label>
+        <label class="opt"><input type="radio" name="eng" value="gemini" />
+          <span><b>കൈയക്ഷരം / ഏറ്റവും കൃത്യം (Gemini)</b><br><small>ഇന്റർനെറ്റ് വേണം, ⚙ ൽ Gemini key കൊടുക്കണം</small></span></label>
+        <button class="btn primary" id="ocrRun">വായിക്കുക</button>
+      </div>
+      <div id="ocrOut" class="hidden">
+        <textarea id="ocrText" class="ocr-text" spellcheck="false"></textarea>
+        <div class="row">
+          <button class="btn primary" id="ocrCopy">കോപ്പി</button>
+          <button class="btn" id="ocrShare">ഷെയർ (.txt)</button>
+        </div>
+      </div>
+      <button class="btn" id="ocrClose">അടയ്ക്കുക</button>
+    </div>
+  </div>
+
+  <!-- settings -->
+  <div id="settings" class="overlay sheet hidden">
+    <div class="sheet-box">
+      <div class="sheet-title">സെറ്റിങ്സ്</div>
+      <label class="lbl">Gemini API key (കൈയക്ഷരം OCR-ന് മാത്രം, ഓപ്ഷണൽ)</label>
+      <input id="setKey" class="input" type="password" autocomplete="off" placeholder="AIza..." />
+      <label class="lbl">Gemini മോഡൽ</label>
+      <input id="setModel" class="input" type="text" autocomplete="off" />
+      <div class="lbl">ഇന്റർനെറ്റ് OCR-ൽ പേജ് ചിത്രം Google-ലേക്ക് അയക്കും. ഓഫ്‌ലൈൻ OCR-ൽ ഒന്നും പുറത്തേക്ക് പോകില്ല.</div>
+      <button class="btn primary" id="setSave">സേവ്</button>
     </div>
   </div>
 

@@ -1,11 +1,12 @@
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
-import { detectCorners, warpPage, enhancePage, defaultCorners, rotate90, PRESETS, packBilevel } from './scan.js';
+import { detectCorners, warpPage, straightenLines, enhancePage, defaultCorners, rotate90, PRESETS, packBilevel } from './scan.js';
 import { buildPdf } from './pdf.js';
+import { ocrOffline, ocrGemini } from './ocr.js';
 
 const $ = (s) => document.querySelector(s);
-const ORIG_MAX = 3000; // longest side kept from the camera photo
+const ORIG_MAX = 2200; // longest side kept from the camera photo (A4 at ~190 dpi; keeps scanning quick)
 
 // ---------------------------------------------------------------- OpenCV (loaded on first use)
 let cvPromise = null;
@@ -77,7 +78,8 @@ let uid = 1;
 async function renderPage(p) {
   const { cv } = await getCv();
   const orig = await blobToImageData(p.orig, ORIG_MAX);
-  const flat = warpPage(cv, orig, p.corners);
+  let flat = warpPage(cv, orig, p.corners);
+  if (p.straighten !== false) flat = straightenLines(cv, flat).img;
   const out = enhancePage(cv, flat, p.mode);
   const img = new ImageData(out.data, out.width, out.height);
   p.res = p.mode === 'bw' ? await imageDataToBlob(img, 'image/png') : await imageDataToBlob(img, 'image/jpeg', 0.93);
@@ -107,7 +109,7 @@ async function addFiles(fileList) {
       const img = await blobToImageData(files[i], ORIG_MAX);
       const { corners, found } = detectCorners(cv, img);
       const orig = await imageDataToBlob(img, 'image/jpeg', 0.92);
-      const p = { id: uid++, orig, corners, mode: 'bw', res: null, thumb: null, w: 0, h: 0 };
+      const p = { id: uid++, orig, corners, mode: 'bw', straighten: true, res: null, thumb: null, w: 0, h: 0 };
       await renderPage(p);
       pages.push(p);
       renderGrid();
@@ -168,6 +170,7 @@ $('#sheet').addEventListener('click', async (e) => {
   const i = sheetIndex;
   closeOverlay();
   if (act === 'edit') setTimeout(() => openEditor(i), 50);
+  if (act === 'view') setTimeout(() => openViewer(i), 50);
   if (act === 'left' && i > 0) { [pages[i - 1], pages[i]] = [pages[i], pages[i - 1]]; renderGrid(); }
   if (act === 'right' && i < pages.length - 1) { [pages[i + 1], pages[i]] = [pages[i], pages[i + 1]]; renderGrid(); }
   if (act === 'delete') {
@@ -178,7 +181,7 @@ $('#sheet').addEventListener('click', async (e) => {
 });
 
 // ---------------------------------------------------------------- editor (crop corners + mode)
-const ed = { page: null, img: null, corners: null, mode: 'bw', scale: 1, drag: -1, base: null, rotated: false };
+const ed = { page: null, img: null, corners: null, mode: 'bw', straighten: true, scale: 1, drag: -1, base: null, rotated: false };
 const edCanvas = $('#edCanvas');
 
 function drawEditor() {
@@ -229,6 +232,8 @@ async function openEditor(i) {
   ed.img = await blobToImageData(p.orig, ORIG_MAX);
   ed.corners = p.corners.map((c) => ({ ...c }));
   ed.mode = p.mode;
+  ed.straighten = p.straighten !== false;
+  $('#edStraight').classList.toggle('on', ed.straighten);
   ed.rotated = false;
   busy('');
   $('#edTitle').textContent = `പേജ് ${i + 1}`;
@@ -284,6 +289,7 @@ $('#edRotate').addEventListener('click', async () => {
   layoutEditor();
   busy('');
 });
+$('#edStraight').addEventListener('click', () => { ed.straighten = !ed.straighten; $('#edStraight').classList.toggle('on', ed.straighten); });
 $('#edModes').addEventListener('click', (e) => {
   const m = e.target.closest('.mode')?.dataset.mode;
   if (m) { ed.mode = m; setModeButtons(); }
@@ -298,6 +304,7 @@ $('#edDone').addEventListener('click', async () => {
     if (ed.rotated) p.orig = await imageDataToBlob(ed.img, 'image/jpeg', 0.92);
     p.corners = ed.corners.map((c) => ({ ...c }));
     p.mode = ed.mode;
+    p.straighten = ed.straighten;
     await renderPage(p);
     renderGrid();
   } catch (e) {
@@ -389,6 +396,7 @@ document.addEventListener('click', (e) => {
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (act === 'camera') camIn.click();
   if (act === 'gallery') galIn.click();
+  if (act === 'ocr') openOcr();
   if (act === 'pdf') exportPdf('normal');
   if (act === 'reduce') exportPdf('reduce');
 });
@@ -401,9 +409,97 @@ for (const inp of [camIn, galIn]) {
 }
 window.addEventListener('resize', () => { if (!$('#editor').classList.contains('hidden') && ed.img) layoutEditor(); });
 
+// ---------------------------------------------------------------- page viewer
+function openViewer(i) {
+  const p = pages[i];
+  const url = URL.createObjectURL(p.res);
+  $('#viewImg').src = url;
+  $('#viewTitle').textContent = `പേജ് ${i + 1}`;
+  $('#viewStage').classList.remove('zoom');
+  pushOverlay($('#viewer'), () => URL.revokeObjectURL(url));
+}
+$('#viewClose').addEventListener('click', closeOverlay);
+$('#viewZoom').addEventListener('click', () => $('#viewStage').classList.toggle('zoom'));
+
+// ---------------------------------------------------------------- settings (Gemini key for handwriting OCR)
+const store = {
+  get: (k, d = '') => { try { return localStorage.getItem(k) || d; } catch { return d; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } },
+};
+const DEFAULT_MODEL = 'gemini-2.5-flash';
+$('#btnSettings').addEventListener('click', () => {
+  $('#setKey').value = store.get('eoms_gemini_key');
+  $('#setModel').value = store.get('eoms_gemini_model', DEFAULT_MODEL);
+  pushOverlay($('#settings'));
+});
+$('#setSave').addEventListener('click', () => {
+  store.set('eoms_gemini_key', $('#setKey').value.trim());
+  store.set('eoms_gemini_model', $('#setModel').value.trim() || DEFAULT_MODEL);
+  closeOverlay();
+  toast('സേവ് ചെയ്തു');
+});
+$('#settings').addEventListener('click', (e) => { if (e.target === $('#settings')) closeOverlay(); });
+
+// ---------------------------------------------------------------- OCR
+function openOcr() {
+  if (!pages.length) return;
+  $('#ocrSetup').classList.remove('hidden');
+  $('#ocrOut').classList.add('hidden');
+  pushOverlay($('#ocr'));
+}
+$('#ocrClose').addEventListener('click', closeOverlay);
+$('#ocr').addEventListener('click', (e) => { if (e.target === $('#ocr')) closeOverlay(); });
+
+$('#ocrRun').addEventListener('click', async () => {
+  const engine = document.querySelector('input[name="eng"]:checked').value;
+  const key = store.get('eoms_gemini_key');
+  if (engine === 'gemini' && !key) { toast('⚙ സെറ്റിങ്സിൽ Gemini key കൊടുക്കുക'); return; }
+  const parts = [];
+  try {
+    for (let i = 0; i < pages.length; i++) {
+      busy(`അക്ഷരങ്ങൾ വായിക്കുന്നു… പേജ് ${i + 1} / ${pages.length}`);
+      await nextFrame();
+      const text = engine === 'gemini'
+        ? await ocrGemini(pages[i].res, { key, model: store.get('eoms_gemini_model', DEFAULT_MODEL) })
+        : await ocrOffline(pages[i].res, busy);
+      parts.push(pages.length > 1 ? `— പേജ് ${i + 1} —\n${text}` : text);
+    }
+    $('#ocrText').value = parts.join('\n\n');
+    $('#ocrSetup').classList.add('hidden');
+    $('#ocrOut').classList.remove('hidden');
+  } catch (e) {
+    console.error(e);
+    toast('OCR പിഴവ്: ' + (e.message || e));
+  } finally {
+    busy('');
+  }
+});
+$('#ocrCopy').addEventListener('click', async () => {
+  const t = $('#ocrText');
+  try { await navigator.clipboard.writeText(t.value); } catch { t.select(); document.execCommand('copy'); }
+  toast('കോപ്പി ചെയ്തു');
+});
+$('#ocrShare').addEventListener('click', async () => {
+  const bytes = new TextEncoder().encode($('#ocrText').value);
+  const file = 'Scan_text_' + new Date().toISOString().slice(0, 10) + '.txt';
+  try {
+    if (Capacitor.isNativePlatform()) {
+      const r = await Filesystem.writeFile({ path: file, data: toBase64(bytes), directory: Directory.Cache });
+      await Share.share({ title: file, url: r.uri, dialogTitle: 'ടെക്സ്റ്റ് ഷെയർ' });
+    } else {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([bytes], { type: 'text/plain' }));
+      a.download = file;
+      document.body.appendChild(a); a.click(); a.remove();
+    }
+  } catch (e) {
+    if (!/cancel/i.test(String(e && e.message))) toast('ഷെയർ പിഴവ്: ' + (e.message || e));
+  }
+});
+
 renderGrid();
-// warm up the scanner engine in the background so the first scan is quick
-setTimeout(() => getCv().catch(() => {}), 1500);
+// load the scanner engine right away so the first scan does not wait for it
+getCv().catch(() => {});
 
 // test hook (used by the browser smoke test, harmless on the phone)
-window.__eoms = { getCv, pages, addFiles, exportPdf, get lastPdf() { return lastPdf; } };
+window.__eoms = { getCv, openOcr, pages, addFiles, exportPdf, get lastPdf() { return lastPdf; } };

@@ -13,7 +13,7 @@ export async function ocrOffline(blob, onStatus) {
       workerPath: abs('ocr/worker.min.js'),
       corePath: abs('ocr/core/tesseract-core-simd-lstm.wasm.js'),
       langPath: abs('ocr/lang'),
-      gzip: true,
+      gzip: false,
       workerBlobURL: false,
       cacheMethod: 'none',
     });

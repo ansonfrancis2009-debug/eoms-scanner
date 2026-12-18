@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ml">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#1565c0" />
+  <title>EOMS Scanner</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="logo">⎙</span> EOMS Scanner</div>
+    <div id="count" class="count"></div>
+  </header>
+
+  <main id="home">
+    <section id="empty" class="empty">
+      <div class="big-icon">📄</div>
+      <p>രേഖ സ്കാൻ ചെയ്യാൻ ക്യാമറ അമർത്തുക</p>
+      <div class="row">
+        <button class="btn primary" data-act="camera">📷 ക്യാമറ</button>
+        <button class="btn" data-act="gallery">🖼 ഗാലറി</button>
+      </div>
+    </section>
+    <section id="grid" class="grid"></section>
+  </main>
+
+  <nav id="bar" class="bar hidden">
+    <button class="btn" data-act="camera">📷 +പേജ്</button>
+    <button class="btn" data-act="gallery">🖼 ഗാലറി</button>
+    <button class="btn primary" data-act="pdf">PDF</button>
+    <button class="btn accent" data-act="reduce">കുറയ്ക്കുക</button>
+  </nav>
+
+  <input id="fileCam" type="file" accept="image/*" capture="environment" hidden />
+  <input id="fileGal" type="file" accept="image/*" multiple hidden />
+
+  <!-- page editor -->
+  <div id="editor" class="overlay hidden">
+    <div class="ed-head">
+      <button class="icon" id="edCancel">✕</button>
+      <div id="edTitle">പേജ്</div>
+      <button class="icon ok" id="edDone">✓</button>
+    </div>
+    <div class="ed-stage" id="edStage"><canvas id="edCanvas"></canvas></div>
+    <div class="ed-tools">
+      <button class="chip" id="edAuto">ഓട്ടോ അരിക്</button>
+      <button class="chip" id="edRotate">⟳ തിരിക്കുക</button>
+      <button class="chip" id="edFull">മുഴുവൻ</button>
+    </div>
+    <div class="ed-modes" id="edModes">
+      <button class="chip mode" data-mode="bw">ബ്ലാക്ക് &amp; വൈറ്റ്</button>
+      <button class="chip mode" data-mode="gray">ഗ്രേ</button>
+      <button class="chip mode" data-mode="color">കളർ</button>
+    </div>
+    <div class="ed-hint">മൂലകളിലെ വൃത്തങ്ങൾ വിരൽ കൊണ്ട് വലിച്ച് പേപ്പറിന്റെ അരികിൽ വയ്ക്കുക</div>
+  </div>
+
+  <!-- page options -->
+  <div id="sheet" class="overlay sheet hidden">
+    <div class="sheet-box">
+      <div id="sheetTitle" class="sheet-title"></div>
+      <button class="btn" data-sheet="edit">✎ എഡിറ്റ് / ക്രോപ്പ്</button>
+      <button class="btn" data-sheet="left">◀ മുൻപിലേക്ക്</button>
+      <button class="btn" data-sheet="right">▶ പിറകിലേക്ക്</button>
+      <button class="btn danger" data-sheet="delete">🗑 ഡിലീറ്റ്</button>
+      <button class="btn" data-sheet="close">അടയ്ക്കുക</button>
+    </div>
+  </div>
+
+  <!-- save dialog -->
+  <div id="save" class="overlay sheet hidden">
+    <div class="sheet-box">
+      <div class="sheet-title">PDF തയ്യാർ</div>
+      <div id="saveInfo" class="save-info"></div>
+      <label class="lbl">ഫയലിന്റെ പേര്</label>
+      <input id="saveName" class="input" type="text" autocomplete="off" />
+      <button class="btn primary" id="saveShare">ഷെയർ / സേവ്</button>
+      <button class="btn" id="saveClose">അടയ്ക്കുക</button>
+    </div>
+  </div>
+
+  <div id="busy" class="busy hidden"><div class="spin"></div><div id="busyText">…</div></div>
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

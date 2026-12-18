@@ -1,0 +1,6 @@
+{
+  "appId": "com.pentadata.eomsscanner",
+  "appName": "EOMS Scanner",
+  "webDir": "dist",
+  "android": { "allowMixedContent": false }
+}

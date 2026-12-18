@@ -1,0 +1,25 @@
+{
+  "name": "eoms-scanner",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare-assets": "node scripts/copy-opencv.mjs",
+    "dev": "npm run prepare-assets && vite",
+    "build": "npm run prepare-assets && vite build",
+    "test": "node test/test-pipeline.mjs"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
+    "@capacitor/filesystem": "^9.0.0",
+    "@capacitor/share": "^9.0.2",
+    "@techstark/opencv-js": "^5.0.0-release.1",
+    "pdf-lib": "^1.17.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.0",
+    "sharp": "^0.35.6",
+    "vite": "^8.4.4"
+  }
+}

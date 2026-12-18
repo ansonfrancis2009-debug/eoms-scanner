@@ -1,0 +1,289 @@
+// EOMS Scanner - scan core. Works on plain {data, width, height} RGBA images,
+// so the same code runs in the phone (WebView) and in the node tests.
+
+export const PRESETS = {
+  // normal: good quality for filing (B/W pages are 1-bit at ~200 dpi, still tiny)
+  normal: { maxSide: 2339, quality: 0.85, bilevel: true },
+  // reduce: smallest size that is still readable (for BIMS / portal uploads).
+  // B/W pages become 1-bit images at ~150 dpi (about 25-30 KB a page).
+  reduce: { maxSide: 1754, quality: 0.45, bilevel: true },
+};
+
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+/** Order 4 points as [top-left, top-right, bottom-right, bottom-left]. */
+export function orderCorners(pts) {
+  const bySum = [...pts].sort((a, b) => a.x + a.y - (b.x + b.y));
+  const byDiff = [...pts].sort((a, b) => a.x - a.y - (b.x - b.y));
+  const tl = bySum[0], br = bySum[3];
+  const bl = byDiff[0], tr = byDiff[3];
+  return [tl, tr, br, bl];
+}
+
+export function defaultCorners(width, height, inset = 0.04) {
+  const dx = width * inset, dy = height * inset;
+  return [
+    { x: dx, y: dy },
+    { x: width - dx, y: dy },
+    { x: width - dx, y: height - dy },
+    { x: dx, y: height - dy },
+  ];
+}
+
+function polyArea(p) {
+  let a = 0;
+  for (let i = 0; i < p.length; i++) {
+    const j = (i + 1) % p.length;
+    a += p[i].x * p[j].y - p[j].x * p[i].y;
+  }
+  return Math.abs(a) / 2;
+}
+
+function isConvexQuad(q) {
+  let sign = 0;
+  for (let i = 0; i < 4; i++) {
+    const a = q[i], b = q[(i + 1) % 4], c = q[(i + 2) % 4];
+    const cr = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+    if (cr === 0) continue;
+    const s = cr > 0 ? 1 : -1;
+    if (sign && s !== sign) return false;
+    sign = s;
+  }
+  return true;
+}
+
+/**
+ * Find the paper in a photo. Returns {corners, found}.
+ * corners are in the coordinates of the image passed in.
+ */
+export function detectCorners(cv, img) {
+  const toDelete = [];
+  const keep = (m) => (toDelete.push(m), m);
+  try {
+    const src = keep(cv.matFromImageData(img));
+    const scale = Math.min(1, 720 / Math.max(img.width, img.height));
+    const small = keep(new cv.Mat());
+    cv.resize(src, small, new cv.Size(Math.round(img.width * scale), Math.round(img.height * scale)), 0, 0, cv.INTER_AREA);
+    const gray = keep(new cv.Mat());
+    cv.cvtColor(small, gray, cv.COLOR_RGBA2GRAY);
+    cv.GaussianBlur(gray, gray, new cv.Size(5, 5), 0);
+    const imgArea = small.cols * small.rows;
+
+    const candidates = [];
+    const collect = (binary) => {
+      const contours = new cv.MatVector();
+      const hier = new cv.Mat();
+      cv.findContours(binary, contours, hier, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+      for (let i = 0; i < contours.size(); i++) {
+        const c = contours.get(i);
+        const area = cv.contourArea(c);
+        if (area > imgArea * 0.12 && area < imgArea * 0.985) {
+          const hull = new cv.Mat();
+          cv.convexHull(c, hull);
+          const peri = cv.arcLength(hull, true);
+          const approx = new cv.Mat();
+          cv.approxPolyDP(hull, approx, 0.025 * peri, true);
+          let quad = null, quality = 0;
+          if (approx.rows === 4) {
+            quad = [];
+            for (let k = 0; k < 4; k++) quad.push({ x: approx.data32S[k * 2], y: approx.data32S[k * 2 + 1] });
+            quad = orderCorners(quad);
+            if (isConvexQuad(quad)) quality = 1; else quad = null;
+          }
+          if (!quad) {
+            const r = cv.minAreaRect(hull);
+            const v = cv.RotatedRect.points(r);
+            quad = orderCorners(v.map((p) => ({ x: p.x, y: p.y })));
+            quality = 0.8;
+          }
+          candidates.push({ quad, score: polyArea(quad) * quality });
+          hull.delete(); approx.delete();
+        }
+        c.delete();
+      }
+      contours.delete(); hier.delete();
+    };
+
+    // A) edges
+    const edges = keep(new cv.Mat());
+    cv.Canny(gray, edges, 40, 120);
+    const k3 = keep(cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(3, 3)));
+    cv.dilate(edges, edges, k3, new cv.Point(-1, -1), 2);
+    // close the border so contours of the page touch each other
+    collect(edges);
+
+    // B) bright paper vs darker desk (Otsu), and the opposite
+    for (const inv of [false, true]) {
+      const bin = keep(new cv.Mat());
+      cv.threshold(gray, bin, 0, 255, (inv ? cv.THRESH_BINARY_INV : cv.THRESH_BINARY) | cv.THRESH_OTSU);
+      const k7 = keep(cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(9, 9)));
+      cv.morphologyEx(bin, bin, cv.MORPH_CLOSE, k7);
+      cv.morphologyEx(bin, bin, cv.MORPH_OPEN, k7);
+      collect(bin);
+    }
+
+    if (!candidates.length) return { corners: defaultCorners(img.width, img.height), found: false };
+    candidates.sort((a, b) => b.score - a.score);
+    const best = candidates[0].quad.map((p) => ({ x: p.x / scale, y: p.y / scale }));
+    // pull the corners in a hair: the edge detector tends to land on the desk side of the paper edge
+    const cx = best.reduce((a, p) => a + p.x, 0) / 4, cy = best.reduce((a, p) => a + p.y, 0) / 4;
+    const inset = best.map((p) => ({ x: p.x + (cx - p.x) * 0.012, y: p.y + (cy - p.y) * 0.012 }));
+    return { corners: inset, found: true };
+  } finally {
+    toDelete.forEach((m) => m.delete && m.delete());
+  }
+}
+
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+/**
+ * Real width/height ratio of the sheet from its 4 photographed corners
+ * (Zhang & He, "Whiteboard scanning"; camera principal point = image centre).
+ * Returns null when it cannot be estimated (sheet almost fronto-parallel).
+ */
+export function estimateAspect(corners, imgW, imgH) {
+  const u0 = imgW / 2, v0 = imgH / 2;
+  const [tl, tr, br, bl] = corners;
+  const m1 = [tl.x - u0, tl.y - v0, 1], m2 = [tr.x - u0, tr.y - v0, 1];
+  const m3 = [bl.x - u0, bl.y - v0, 1], m4 = [br.x - u0, br.y - v0, 1];
+  const k2 = dot(cross(m1, m4), m3) / dot(cross(m2, m4), m3);
+  const k3 = dot(cross(m1, m4), m2) / dot(cross(m3, m4), m2);
+  if (!isFinite(k2) || !isFinite(k3)) return null;
+  const n2 = [k2 * m2[0] - m1[0], k2 * m2[1] - m1[1], k2 * m2[2] - m1[2]];
+  const n3 = [k3 * m3[0] - m1[0], k3 * m3[1] - m1[1], k3 * m3[2] - m1[2]];
+  const f2 = -(n2[0] * n3[0] + n2[1] * n3[1]) / (n2[2] * n3[2]);
+  if (!(f2 > 0) || !isFinite(f2)) return null;
+  const f = Math.sqrt(f2);
+  const q = (n) => (n[0] / f) ** 2 + (n[1] / f) ** 2 + n[2] ** 2; // |A^-1 n|^2 (centred coords)
+  const r = Math.sqrt(q(n2) / q(n3));
+  if (!isFinite(r) || r < 0.35 || r > 2.8) return null;
+  return r; // width / height
+}
+
+/** Perspective-correct the page into a flat rectangle of the right proportions. */
+export function warpPage(cv, img, corners, maxSide = 2600) {
+  const [tl, tr, br, bl] = corners;
+  let w = Math.max(dist(tl, tr), dist(bl, br));
+  let h = Math.max(dist(tl, bl), dist(tr, br));
+  const ratio = estimateAspect(corners, img.width, img.height);
+  if (ratio) {
+    // keep the larger of the measured sizes, fix the proportions
+    if (w / h > ratio) h = w / ratio; else w = h * ratio;
+  }
+  const s = Math.min(1, maxSide / Math.max(w, h));
+  w = Math.max(16, Math.round(w * s));
+  h = Math.max(16, Math.round(h * s));
+  const src = cv.matFromImageData(img);
+  const dst = new cv.Mat();
+  const srcPts = cv.matFromArray(4, 1, cv.CV_32FC2, [tl.x, tl.y, tr.x, tr.y, br.x, br.y, bl.x, bl.y]);
+  const dstPts = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, w - 1, 0, w - 1, h - 1, 0, h - 1]);
+  const M = cv.getPerspectiveTransform(srcPts, dstPts);
+  cv.warpPerspective(src, dst, M, new cv.Size(w, h), cv.INTER_CUBIC, cv.BORDER_REPLICATE);
+  const out = { data: new Uint8ClampedArray(dst.data), width: w, height: h };
+  [src, dst, srcPts, dstPts, M].forEach((m) => m.delete());
+  return out;
+}
+
+/** Estimate the paper background (removes shadows, creases and uneven light). */
+function backgroundOf(cv, gray) {
+  const f = 4;
+  const sw = Math.max(8, Math.round(gray.cols / f));
+  const sh = Math.max(8, Math.round(gray.rows / f));
+  const small = new cv.Mat();
+  cv.resize(gray, small, new cv.Size(sw, sh), 0, 0, cv.INTER_AREA);
+  const k = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(7, 7));
+  cv.dilate(small, small, k); // wipes thin dark text strokes
+  cv.medianBlur(small, small, 15);
+  cv.GaussianBlur(small, small, new cv.Size(9, 9), 0);
+  const bg = new cv.Mat();
+  cv.resize(small, bg, new cv.Size(gray.cols, gray.rows), 0, 0, cv.INTER_LINEAR);
+  small.delete(); k.delete();
+  return bg;
+}
+
+/**
+ * mode: 'bw' (black & white), 'gray', 'color'. Returns RGBA image.
+ */
+export function enhancePage(cv, img, mode = 'bw') {
+  const rgba = cv.matFromImageData(img);
+  const gray = new cv.Mat();
+  cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY);
+  const bg = backgroundOf(cv, gray);
+  const out = new cv.Mat();
+
+  if (mode === 'color') {
+    const ch = new cv.MatVector();
+    cv.split(rgba, ch);
+    for (let i = 0; i < 3; i++) {
+      const c = ch.get(i);
+      cv.divide(c, bg, c, 255);
+      ch.set(i, c);
+      c.delete();
+    }
+    cv.merge(ch, out);
+    ch.delete();
+  } else {
+    const norm = new cv.Mat();
+    cv.divide(gray, bg, norm, 255);
+    if (mode === 'bw') {
+      // Ink = clearly dark pixels (seeds) plus the soft edge pixels around them.
+      // Broad grey creases / shadow bands have no really dark core, so they vanish.
+      const mask = new cv.Mat(), seed = new cv.Mat(), bin = new cv.Mat();
+      cv.threshold(norm, mask, 175, 255, cv.THRESH_BINARY_INV);
+      cv.threshold(norm, seed, 120, 255, cv.THRESH_BINARY_INV);
+      const k3 = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(3, 3));
+      for (let i = 0; i < 3; i++) {
+        cv.dilate(seed, seed, k3);
+        cv.bitwise_and(seed, mask, seed);
+      }
+      cv.bitwise_not(seed, bin); // ink -> black, paper -> white
+      k3.delete(); mask.delete(); seed.delete();
+      cv.cvtColor(bin, out, cv.COLOR_GRAY2RGBA);
+      bin.delete();
+    } else {
+      // gray: stretch the contrast a little
+      const lut = new cv.Mat(1, 256, cv.CV_8U);
+      for (let i = 0; i < 256; i++) lut.data[i] = Math.max(0, Math.min(255, Math.round(((i - 40) / (235 - 40)) * 255)));
+      const st = new cv.Mat();
+      cv.LUT(norm, lut, st);
+      cv.cvtColor(st, out, cv.COLOR_GRAY2RGBA);
+      lut.delete(); st.delete();
+    }
+    norm.delete();
+  }
+  if (out.type() === cv.CV_8UC3) cv.cvtColor(out, out, cv.COLOR_RGB2RGBA);
+  const res = { data: new Uint8ClampedArray(out.data), width: out.cols, height: out.rows };
+  [rgba, gray, bg, out].forEach((m) => m.delete());
+  return res;
+}
+
+export function rotate90(img, times = 1) {
+  let cur = img;
+  for (let t = 0; t < ((times % 4) + 4) % 4; t++) {
+    const { width: w, height: h, data } = cur;
+    const out = new Uint8ClampedArray(data.length);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const s = (y * w + x) * 4;
+        const d = (x * h + (h - 1 - y)) * 4; // clockwise
+        out[d] = data[s]; out[d + 1] = data[s + 1]; out[d + 2] = data[s + 2]; out[d + 3] = data[s + 3];
+      }
+    }
+    cur = { data: out, width: h, height: w };
+  }
+  return cur;
+}
+
+/** Pack an RGBA black/white image into 1 bit per pixel (1 = white), rows padded to bytes. */
+export function packBilevel(img, threshold = 128) {
+  const { data, width, height } = img;
+  const rb = (width + 7) >> 3;
+  const bits = new Uint8Array(rb * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (data[(y * width + x) * 4] >= threshold) bits[y * rb + (x >> 3)] |= 0x80 >> (x & 7);
+    }
+  }
+  return bits;
+}

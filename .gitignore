@@ -1,5 +1,5 @@
-node_modules
-dist
-android
+/node_modules
+/dist
+/android
 test/out
 public/opencv.js

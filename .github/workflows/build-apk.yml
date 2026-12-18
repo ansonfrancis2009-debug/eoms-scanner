@@ -5,6 +5,9 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -46,3 +49,10 @@ jobs:
         with:
           name: EOMS-Scanner-APK
           path: EOMS-Scanner.apk
+
+      - name: Publish APK as a download link (Releases)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.run_number }}
+          name: EOMS Scanner APK ${{ github.run_number }}
+          files: EOMS-Scanner.apk
